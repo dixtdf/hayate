@@ -1,0 +1,64 @@
+name: Check Hayate
+on:
+  push:
+  pull_request:
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  verify:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-go@v5
+        with:
+          go-version: '1.26.x'
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '24'
+          cache: npm
+          cache-dependency-path: web/package-lock.json
+      - run: npm --prefix web ci && npm --prefix web run build
+      - run: go vet ./... && go test -race ./... && go build ./cmd/...
+      - run: |
+          sh -n openwrt/agent/etc/init.d/hayate
+          sh -n openwrt/luci/usr/libexec/rpcd/hayate
+          sh -n openwrt/verify-release.sh
+          node --check openwrt/luci/www/luci-static/resources/view/hayate.js
+          python3 openwrt/package.py ipk
+          python3 openwrt/check.py out/ipk
+      - name: Verify container, registration and SQLite volume across recreation
+        run: |
+          set -euo pipefail
+          docker compose config --quiet
+          export HAYATE_BIND=127.0.0.1
+          agent_pid=
+          cleanup() {
+            if [ -n "$agent_pid" ]; then kill "$agent_pid" || true; fi
+            docker compose logs --tail 50
+            docker compose down -v
+          }
+          trap cleanup EXIT
+          docker compose up -d --build --wait --wait-timeout 90
+          curl -fsS http://127.0.0.1:8585/healthz
+          curl -fsS http://127.0.0.1:8585/api/v1/nodes | jq -e 'length == 596'
+          curl -fsS http://127.0.0.1:8585/ | grep 'id="app"'
+          go build -o "$RUNNER_TEMP/agent" ./cmd/hayate-agent
+          "$RUNNER_TEMP/agent" -id ci-router -server 127.0.0.1:8585 -socket '' -data "$RUNNER_TEMP/agent-data" &
+          agent_pid=$!
+          registered() {
+            curl -fsS http://127.0.0.1:8585/api/v1/state | jq -e 'any(.devices[]; .id == "ci-router" and .daily == false)'
+          }
+          for n in {1..20}; do
+            if registered; then break; fi
+            sleep 1
+          done
+          registered
+          kill "$agent_pid"
+          wait "$agent_pid"
+          agent_pid=
+          docker compose down
+          docker compose up -d --no-build --pull never --wait --wait-timeout 90
+          registered

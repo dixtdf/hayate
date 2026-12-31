@@ -1,0 +1,7 @@
+config hayate 'main'
+ option enabled '0'
+ option host '127.0.0.1'
+ option port '8585'
+ option seconds '8'
+ option mib '512'
+ option releasehub 'https://unraid.111808.xyz:8098'

@@ -1,0 +1,13 @@
+/.local/
+/out/
+/data/
+/web/node_modules/
+/web/dist/*
+!/web/dist/placeholder
+*.pem
+*.key
+.env
+*.db*
+*.exe
+__pycache__/
+*.pyc

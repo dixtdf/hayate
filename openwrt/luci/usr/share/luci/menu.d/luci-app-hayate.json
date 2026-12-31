@@ -1,0 +1,7 @@
+{
+ "admin/services/hayate":{
+  "title":"Hayate 网络测速","order":72,
+  "action":{"type":"view","path":"hayate"},
+  "depends":{"acl":["luci-app-hayate"],"uci":{"hayate":true}}
+ }
+}

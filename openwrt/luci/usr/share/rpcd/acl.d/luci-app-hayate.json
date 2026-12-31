@@ -1,0 +1,7 @@
+{
+ "luci-app-hayate":{
+  "description":"Hayate network measurement",
+  "read":{"uci":["hayate"],"ubus":{"hayate":["status","update_status"]}},
+  "write":{"uci":["hayate"],"ubus":{"hayate":["run","stop","check","install"]}}
+ }
+}

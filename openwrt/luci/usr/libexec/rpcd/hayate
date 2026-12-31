@@ -1,0 +1,31 @@
+#!/bin/sh
+case "$1" in
+ list) echo '{"status":{},"run":{"node":"","mode":""},"stop":{},"check":{},"install":{"sha":""},"update_status":{}}' ;;
+ call)
+  case "$2" in
+   update_status) /usr/bin/hayate-agent update status ;;
+   check) /usr/bin/hayate-agent update check ;;
+   install)
+    . /usr/share/libubox/jshn.sh
+    read -r request
+    json_load "$request" || exit 1
+    json_get_var sha sha
+    /usr/bin/hayate-agent update install "$sha"
+    ;;
+   status|stop) printf '{"action":"%s"}\n' "$2" | /usr/bin/hayate-agent rpc ;;
+   run)
+    . /usr/share/libubox/jshn.sh
+    read -r request
+    json_load "$request" || exit 1
+    json_get_var node node
+    json_get_var mode mode
+    json_init
+    json_add_string action run
+    json_add_string node "$node"
+    json_add_string mode "$mode"
+    json_dump | /usr/bin/hayate-agent rpc
+    ;;
+   *) exit 1;;
+  esac ;;
+ *) exit 1;;
+esac

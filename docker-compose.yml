@@ -1,0 +1,22 @@
+services:
+  hayate:
+    image: ${HAYATE_IMAGE:-hayate:local}
+    build: .
+    restart: unless-stopped
+    ports:
+      - "${HAYATE_BIND:-127.0.0.1}:8585:8585"
+    volumes:
+      - hayate-data:/data
+    read_only: true
+    tmpfs:
+      - /tmp
+    security_opt:
+      - no-new-privileges=true
+    cap_drop: [ALL]
+    healthcheck:
+      test: ["CMD", "wget", "-qO-", "http://127.0.0.1:8585/healthz"]
+      interval: 30s
+      timeout: 4s
+      retries: 3
+volumes:
+  hayate-data: {}

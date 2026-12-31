@@ -1,0 +1,127 @@
+name: OpenWrt packages
+on:
+  workflow_dispatch:
+    inputs:
+      apk:
+        description: Build APK with the pinned frp-admin key
+        required: true
+        default: false
+        type: boolean
+      publish_hub:
+        description: Publish signed bundles and offline Docker package to ReleaseHub stable
+        required: false
+        default: false
+        type: boolean
+  push:
+    tags: ['v*']
+permissions:
+  contents: read
+jobs:
+  ipk:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-go@v5
+        with:
+          go-version: '1.26.x'
+      - run: |
+          set -eu
+          for arch in $(python3 -c 'from openwrt.package import ARCHES; print(*ARCHES)'); do
+            python3 openwrt/package.py ipk --arch "$arch"
+          done
+          python3 openwrt/check.py out/ipk
+          cd out/ipk && sha256sum */*.ipk > SHA256SUMS
+      - uses: actions/upload-artifact@v4
+        with:
+          name: hayate-ipk
+          path: out/ipk/
+      - uses: actions/upload-artifact@v4
+        with:
+          name: agent-binaries
+          path: out/bin/
+          retention-days: 1
+  apk:
+    if: github.event_name == 'push' || inputs.apk || inputs.publish_hub
+    needs: ipk
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/download-artifact@v4
+        with:
+          name: agent-binaries
+          path: out/bin
+      - name: Fetch OpenWrt 25.12 apk host tool
+        run: |
+          set -eu
+          sudo apt-get update -qq
+          sudo apt-get install -y --no-install-recommends fakeroot zstd
+          python3 openwrt/fetch-sdk.py "$RUNNER_TEMP/tools.tar.zst"
+          echo "9e37b624ee695cd19606ae9f1f4a34bdf5146e352289babe815c32d896035104  $RUNNER_TEMP/tools.tar.zst" | sha256sum -c -
+          mkdir -p "$RUNNER_TEMP/ib"
+          tar --zstd -xf "$RUNNER_TEMP/tools.tar.zst" --strip-components=1 -C "$RUNNER_TEMP/ib"
+      - name: Verify the shared identity before building any APK
+        env:
+          SIGNING_KEY: ${{ secrets.OPENWRT_APK_PRIVATE_KEY }}
+        run: |
+          set -euo pipefail
+          umask 077
+          export FRP_ADMIN_APK_KEY_FILE="$RUNNER_TEMP/hayate-signing.pem"
+          trap 'rm -f -- "$FRP_ADMIN_APK_KEY_FILE"' EXIT
+          test -n "$SIGNING_KEY" || { echo 'Missing OPENWRT_APK_PRIVATE_KEY'; exit 1; }
+          printf '%s\n' "$SIGNING_KEY" > "$FRP_ADMIN_APK_KEY_FILE"
+          unset SIGNING_KEY
+          python3 openwrt/package.py check-key
+          export APK_TOOL="$RUNNER_TEMP/ib/staging_dir/host/bin/apk"
+          umask 022
+          for pair in $(python3 -c 'from openwrt.package import ARCHES; print(*(k+":"+v for k,v in ARCHES.items()))'); do
+            fakeroot python3 openwrt/package.py apk --arch "${pair%:*}" --bin "out/bin/hayate-agent-${pair#*:}"
+          done
+          cd out/apk && sha256sum */*.apk > SHA256SUMS
+      - uses: actions/upload-artifact@v4
+        with:
+          name: hayate-apk
+          path: out/apk/
+  releasehub:
+    if: github.event_name == 'workflow_dispatch' && inputs.publish_hub && github.ref == 'refs/heads/main'
+    needs: [ipk, apk]
+    runs-on: ubuntu-latest
+    concurrency: releasehub-stable
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/download-artifact@v4
+        with:
+          name: hayate-ipk
+          path: out/ipk
+      - uses: actions/download-artifact@v4
+        with:
+          name: hayate-apk
+          path: out/apk
+      - uses: docker/setup-qemu-action@v3
+      - uses: docker/setup-buildx-action@v3
+      - name: Build Docker archives
+        run: |
+          set -euo pipefail
+          for arch in amd64 arm64; do
+            docker buildx build --platform "linux/$arch" -t hayate:local \
+              --output "type=docker,dest=out/hayate-docker-$arch.tar" .
+          done
+          python3 packaging/deploy.py
+      - name: Sign release manifests
+        env:
+          SIGNING_KEY: ${{ secrets.OPENWRT_APK_PRIVATE_KEY }}
+        run: |
+          set -euo pipefail
+          umask 077
+          export OPENWRT_APK_KEY_FILE="$RUNNER_TEMP/shared-openwrt.pem"
+          trap 'rm -f -- "$OPENWRT_APK_KEY_FILE"' EXIT
+          printf '%s\n' "$SIGNING_KEY" > "$OPENWRT_APK_KEY_FILE"
+          unset SIGNING_KEY
+          python3 packaging/releasehub.py bundle
+      - name: Publish and verify anonymous downloads
+        run: python3 packaging/releasehub.py publish
